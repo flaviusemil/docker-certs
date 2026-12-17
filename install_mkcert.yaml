@@ -1,10 +1,18 @@
 ---
 - name: Install mkcert on multiple platforms
   hosts: all
-  vars_files:
-    - secrets.yaml
 
   tasks:
+    - name: Require both parts of an explicitly supplied CA
+      ansible.builtin.assert:
+        that:
+          - ssl_root_cert is defined
+          - ssl_root_key is defined
+          - ssl_root_cert is string and ssl_root_cert | trim | length > 0
+          - ssl_root_key is string and ssl_root_key | trim | length > 0
+        fail_msg: Supply both ssl_root_cert and ssl_root_key, or omit both to use the local CA.
+      when: ssl_root_cert is defined or ssl_root_key is defined
+
     - name: Install NSS tool
       block:
         - name: Install NSS tool on Debian-based systems
@@ -68,51 +76,43 @@
       become: yes
       when: ansible_os_family == "Windows"
 
-    - name: Get mkcert CAROOT path
-      command: mkcert -CAROOT
-      environment:
-        PATH: "{{ ansible_env.PATH }}:/opt/homebrew/bin"
-      register: caroot_output
+    - name: Import a supplied CA only into an empty mkcert directory
+      when: ssl_root_cert is defined and ssl_root_key is defined
+      block:
+        - name: Get mkcert CAROOT path
+          ansible.builtin.command: mkcert -CAROOT
+          environment:
+            PATH: "{{ ansible_env.PATH }}:/opt/homebrew/bin"
+          register: caroot_output
+          changed_when: false
 
-    - name: Print mkcert CAROOT path
-      debug:
-        msg: "CAROOT path is: {{ caroot_output.stdout }}"
+        - name: Create the mkcert directory
+          ansible.builtin.file:
+            path: "{{ caroot_output.stdout }}"
+            state: directory
 
-    - name: Create mkcert CAROOT directory if it does not exist
-      file:
-        path: "{{ caroot_output.stdout }}"
-        state: directory
-      when: caroot_output.stdout is defined
+        - name: Check for existing files
+          ansible.builtin.find:
+            paths: "{{ caroot_output.stdout }}"
+            file_type: any
+            hidden: true
+          register: caroot_files
 
-    - name: Find files in mkcert CAROOT directory
-      find:
-        paths: "{{ caroot_output.stdout }}"
-        recurse: yes
-      register: caroot_files
+        - name: Install the supplied CA certificate and private key
+          when: caroot_files.matched == 0
+          no_log: true
+          block:
+            - name: Copy the root certificate
+              ansible.builtin.copy:
+                content: "{{ ssl_root_cert }}"
+                dest: "{{ caroot_output.stdout }}/rootCA.pem"
+                mode: '0644'
 
-    - name: Print directory empty status
-      debug:
-        msg: "The directory {{ caroot_output.stdout }} is empty."
-      when: caroot_files.matched == 0
-
-    - name: Print directory not empty status
-      debug:
-        msg: "The directory {{ caroot_output.stdout }} is not empty."
-      when: caroot_files.matched > 0
-
-    - name: Copy the root certificate from Ansible Vault
-      copy:
-        content: "{{ ssl_root_cert }}"
-        dest: "{{ caroot_output.stdout }}/rootCA.pem"
-        mode: '0644'
-      when: caroot_files.matched == 0
-
-    - name: Copy the root key from Ansible Vault
-      copy:
-        content: "{{ ssl_root_key }}"
-        dest: "{{ caroot_output.stdout }}/rootCA-key.pem"
-        mode: '0600'
-      when: caroot_files.matched == 0
+            - name: Copy the root private key
+              ansible.builtin.copy:
+                content: "{{ ssl_root_key }}"
+                dest: "{{ caroot_output.stdout }}/rootCA-key.pem"
+                mode: '0600'
 
     - name: Trust the local CA on the system
       command: mkcert -install

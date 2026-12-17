@@ -1,2 +1,8 @@
 .idea
+.git
+**/.env
+**/secrets.yaml
+**/rootCA*.pem
 certs
+docker-certs
+docker-certs.exe
